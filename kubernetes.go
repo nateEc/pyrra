@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"syscall"
 	"time"
@@ -49,6 +48,7 @@ import (
 	"github.com/pyrra-dev/pyrra/mimir"
 	objectivesv1alpha1 "github.com/pyrra-dev/pyrra/proto/objectives/v1alpha1"
 	"github.com/pyrra-dev/pyrra/proto/objectives/v1alpha1/objectivesv1alpha1connect"
+	"github.com/pyrra-dev/pyrra/slo"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -130,8 +130,7 @@ func cmdKubernetes(
 	certFile, privateKeyFile string,
 	mimirClient *mimir.Client,
 	mimirWriteAlertingRules bool,
-	enablePrometheus3Migration bool,
-	pyrraExternalURL *url.URL,
+	opts slo.GenerationOptions,
 	enableLeaderElection bool,
 	leaderElectionNamespace string,
 	namespaces []string,
@@ -163,11 +162,6 @@ func cmdKubernetes(
 		os.Exit(1)
 	}
 
-	pyrraURL := ""
-	if pyrraExternalURL != nil {
-		pyrraURL = pyrraExternalURL.String()
-	}
-
 	reconciler := &controllers.ServiceLevelObjectiveReconciler{
 		Client:                     mgr.GetClient(),
 		Logger:                     log.With(logger, "controllers", "ServiceLevelObjective"),
@@ -175,8 +169,9 @@ func cmdKubernetes(
 		ConfigMapMode:              configMapMode,
 		MimirClient:                mimirClient,
 		MimirWriteAlertingRules:    mimirWriteAlertingRules,
-		EnablePrometheus3Migration: enablePrometheus3Migration,
-		PyrraExternalURL:           pyrraURL,
+		EnablePrometheus3Migration: opts.EnablePrometheus3Migration,
+		PropagationLabelsPrefix:    opts.PropagationLabelsPrefix,
+		PyrraExternalURL:           opts.ExternalURL,
 	}
 	if err = reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ServiceLevelObjective")
@@ -214,9 +209,10 @@ func cmdKubernetes(
 		router := http.NewServeMux()
 		srv := connect.NewServer()
 		objectivesv1alpha1connect.RegisterObjectiveBackendServiceHandler(srv, &KubernetesObjectiveServer{
-			client:     mgr.GetClient(),
-			pyrraURL:   pyrraURL,
-			namespaces: cacheOptions.DefaultNamespaces,
+			client:                  mgr.GetClient(),
+			pyrraURL:                opts.ExternalURL,
+			propagationLabelsPrefix: opts.PropagationLabelsPrefix,
+			namespaces:              cacheOptions.DefaultNamespaces,
 		})
 		connecthttp.Mount(router, srv, connecthttp.WithReadMaxBytes(0))
 
@@ -269,8 +265,9 @@ type KubernetesClient interface {
 }
 
 type KubernetesObjectiveServer struct {
-	client   KubernetesClient
-	pyrraURL string
+	client                  KubernetesClient
+	pyrraURL                string
+	propagationLabelsPrefix string
 	// namespaces are the namespaces the cache is restricted to.
 	// A nil map means all namespaces are watched.
 	namespaces map[string]cache.Config
@@ -338,7 +335,7 @@ func (s *KubernetesObjectiveServer) List(ctx context.Context, req *objectivesv1a
 			}
 		}
 
-		internal, err := slo.Internal()
+		internal, err := slo.InternalWithLabelPrefix(s.propagationLabelsPrefix)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 		}

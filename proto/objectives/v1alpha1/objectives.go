@@ -1,7 +1,6 @@
 package objectivesv1alpha1
 
 import (
-	"strings"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -214,7 +213,7 @@ func FromInternal(o slo.Objective) *Objective {
 
 	lset := make(map[string]string, o.Labels.Len())
 	for n, v := range o.Labels.Map() {
-		name := strings.TrimPrefix(n, slo.PropagationLabelsPrefix)
+		name, _ := o.PropagatedLabelName(n)
 		name = strutil.SanitizeLabelName(name)
 		lset[name] = v
 	}

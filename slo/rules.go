@@ -599,8 +599,8 @@ func (o Objective) commonRuleLabels(sloName string) map[string]string {
 	}
 
 	o.Labels.Range(func(label labels.Label) {
-		if strings.HasPrefix(label.Name, PropagationLabelsPrefix) {
-			ruleLabels[strings.TrimPrefix(label.Name, PropagationLabelsPrefix)] = label.Value
+		if name, ok := o.PropagatedLabelName(label.Name); ok {
+			ruleLabels[name] = label.Value
 		}
 	})
 
@@ -611,12 +611,13 @@ func (o Objective) commonRuleAnnotations(externalURL string) map[string]string {
 	var annotations map[string]string
 
 	// Add existing annotations from the objective
+	prefix := o.LabelPrefix()
 	for key, value := range o.Annotations {
-		if strings.HasPrefix(key, PropagationLabelsPrefix) {
+		if name, ok := strings.CutPrefix(key, prefix); ok && name != "" {
 			if annotations == nil {
 				annotations = make(map[string]string)
 			}
-			annotations[strings.TrimPrefix(key, PropagationLabelsPrefix)] = value
+			annotations[name] = value
 		}
 	}
 

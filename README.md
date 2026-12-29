@@ -92,6 +92,13 @@ spec:
 Depending on your mode of operation, this information is provided through an
 object in Kubernetes, or read from a static file.
 
+By default, Pyrra strips `pyrra.dev/` from matching metadata labels and annotations
+when generating rules. To use your organization's existing keys, set
+`--propagation-labels-prefix=companyname/`. For example, the SLO label
+`companyname/owner: platform` becomes `owner: platform` on rules and in the API.
+This replaces the default prefix. Use the same value for the backend, the API
+for previews, and the `generate` command.
+
 In order to calculate error budget burn rates, Pyrra will then proceed to create
 [Prometheus recording rules](https://prometheus.io/docs/prometheus/latest/configuration/recording_rules/#recording-rules)
 for each SLO.

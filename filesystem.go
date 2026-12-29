@@ -68,7 +68,7 @@ Objectives:
 			// If there's no label with this exact name,
 			// check if there are labels with the label prefix.
 			if v == "" {
-				v = o.Labels.Get(slo.PropagationLabelsPrefix + m.Name)
+				v = o.Labels.Get(o.LabelPrefix() + m.Name)
 			}
 			if !m.Matches(v) {
 				// If no label matches then maybe the objective is grouped by this label
@@ -102,7 +102,7 @@ func reloadEndpoint(promClient api.Client, reloadURL *url.URL) *url.URL {
 	return promClient.URL("/-/reload", nil)
 }
 
-func cmdFilesystem(logger log.Logger, reg *prometheus.Registry, promClient api.Client, configFiles, prometheusFolder string, genericRules, enablePrometheus3Migration bool, pyrraExternalURL, reloadURL *url.URL) int {
+func cmdFilesystem(logger log.Logger, reg *prometheus.Registry, promClient api.Client, configFiles, prometheusFolder string, genericRules bool, opts slo.GenerationOptions, reloadURL *url.URL) int {
 	reconcilesTotal := prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "pyrra_filesystem_reconciles_total",
 		Help: "The total amount of reconciles.",
@@ -192,18 +192,13 @@ func cmdFilesystem(logger log.Logger, reg *prometheus.Registry, promClient api.C
 					level.Debug(logger).Log("msg", "processing", "file", f)
 					reconcilesTotal.Inc()
 
-					pyrraURL := ""
-					if pyrraExternalURL != nil {
-						pyrraURL = pyrraExternalURL.String()
-					}
-
-					err := writeRuleFile(logger, f, prometheusFolder, genericRules, false, enablePrometheus3Migration, pyrraURL)
+					err := writeRuleFile(logger, f, prometheusFolder, genericRules, false, opts)
 					if err != nil {
 						reconcilesErrors.Inc()
 						level.Error(logger).Log("msg", "error creating rule file", "file", f, "err", err)
 					}
 
-					_, objective, err := objectiveFromFile(f)
+					_, objective, err := objectiveFromFile(f, opts.PropagationLabelsPrefix)
 					if err != nil {
 						reconcilesErrors.Inc()
 						level.Error(logger).Log("msg", "failed to get objective from file", "file", f, "err", err)
@@ -320,8 +315,8 @@ func (s *FilesystemObjectiveServer) List(_ context.Context, req *objectivesv1alp
 	}, nil
 }
 
-func writeRuleFile(logger log.Logger, file, prometheusFolder string, genericRules, operatorRule, enablePrometheus3Migration bool, externalURL string) error {
-	kubeObjective, objective, err := objectiveFromFile(file)
+func writeRuleFile(logger log.Logger, file, prometheusFolder string, genericRules, operatorRule bool, opts slo.GenerationOptions) error {
+	kubeObjective, objective, err := objectiveFromFile(file, opts.PropagationLabelsPrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get objective: %w", err)
 	}
@@ -338,11 +333,6 @@ func writeRuleFile(logger log.Logger, file, prometheusFolder string, genericRule
 	}
 	if err != nil {
 		return fmt.Errorf("invalid objective: %s - %w", file, err)
-	}
-
-	opts := slo.GenerationOptions{
-		EnablePrometheus3Migration: enablePrometheus3Migration,
-		ExternalURL:                externalURL,
 	}
 
 	if objective.PerformanceOverAccuracy {
@@ -465,7 +455,7 @@ func writeRuleSpec(_ log.Logger, kubeObjective v1alpha1.ServiceLevelObjective, r
 	return nil
 }
 
-func objectiveFromFile(file string) (v1alpha1.ServiceLevelObjective, slo.Objective, error) {
+func objectiveFromFile(file, labelPrefix string) (v1alpha1.ServiceLevelObjective, slo.Objective, error) {
 	bytes, err := os.ReadFile(file)
 	if err != nil {
 		return v1alpha1.ServiceLevelObjective{}, slo.Objective{}, fmt.Errorf("failed to read file %q: %w", file, err)
@@ -476,7 +466,7 @@ func objectiveFromFile(file string) (v1alpha1.ServiceLevelObjective, slo.Objecti
 		return v1alpha1.ServiceLevelObjective{}, slo.Objective{}, fmt.Errorf("failed to unmarshal objective %q: %w", file, err)
 	}
 
-	objective, err := config.Internal()
+	objective, err := config.InternalWithLabelPrefix(labelPrefix)
 	if err != nil {
 		return v1alpha1.ServiceLevelObjective{}, slo.Objective{}, fmt.Errorf("failed to get objective %q: %w", file, err)
 	}

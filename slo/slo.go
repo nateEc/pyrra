@@ -1,6 +1,7 @@
 package slo
 
 import (
+	"strings"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -17,18 +18,39 @@ const (
 )
 
 type Objective struct {
-	Labels      labels.Labels
-	Annotations map[string]string
-	Description string
-	Target      float64
-	Window      model.Duration
-	Config      string
+	PropagationLabelsPrefix string
+	Labels                  labels.Labels
+	Annotations             map[string]string
+	Description             string
+	Target                  float64
+	Window                  model.Duration
+	Config                  string
 
 	PerformanceOverAccuracy bool
 	RuleOutput              RuleOutput
 
 	Alerting  Alerting
 	Indicator Indicator
+}
+
+// LabelPrefix returns the metadata prefix used when the objective was loaded.
+// Keep the zero value compatible with objectives constructed without options.
+func (o Objective) LabelPrefix() string {
+	if o.PropagationLabelsPrefix == "" {
+		return PropagationLabelsPrefix
+	}
+	return o.PropagationLabelsPrefix
+}
+
+// PropagatedLabelName strips the configured prefix from metadata labels.
+// Return other keys unchanged, including the built-in SLO identity labels.
+func (o Objective) PropagatedLabelName(key string) (string, bool) {
+	if key != model.MetricNameLabel && key != "namespace" {
+		if name, ok := strings.CutPrefix(key, o.LabelPrefix()); ok && name != "" {
+			return name, true
+		}
+	}
+	return key, false
 }
 
 func (o Objective) Name() string {

@@ -417,6 +417,12 @@ func (in *ServiceLevelObjective) validate() (admission.Warnings, error) {
 }
 
 func (in *ServiceLevelObjective) Internal() (slo.Objective, error) {
+	return in.InternalWithLabelPrefix("")
+}
+
+// InternalWithLabelPrefix keeps matching metadata keys intact until rule generation
+// or API serialization. The original configuration is left unchanged.
+func (in *ServiceLevelObjective) InternalWithLabelPrefix(prefix string) (slo.Objective, error) {
 	target, err := strconv.ParseFloat(in.Spec.Target, 64)
 	if err != nil {
 		return slo.Objective{}, fmt.Errorf("failed to parse objective target: %w", err)
@@ -617,22 +623,6 @@ func (in *ServiceLevelObjective) Internal() (slo.Objective, error) {
 		return slo.Objective{}, fmt.Errorf("failed to marshal resource as config")
 	}
 
-	labelsList := []labels.Label{{Name: model.MetricNameLabel, Value: in.GetName()}}
-
-	if in.GetNamespace() != "" {
-		labelsList = append(labelsList, labels.Label{
-			Name: "namespace", Value: in.GetNamespace(),
-		})
-	}
-
-	for name, value := range in.GetLabels() {
-		if strings.HasPrefix(name, slo.PropagationLabelsPrefix) {
-			labelsList = append(labelsList, labels.Label{Name: name, Value: value})
-		}
-	}
-
-	ls := labels.New(labelsList...)
-
 	var ruleOutput slo.RuleOutput
 	if in.Spec.RuleOutput != nil {
 		ruleOutput = slo.RuleOutput{
@@ -642,8 +632,8 @@ func (in *ServiceLevelObjective) Internal() (slo.Objective, error) {
 		}
 	}
 
-	return slo.Objective{
-		Labels:                  ls,
+	objective := slo.Objective{
+		PropagationLabelsPrefix: prefix,
 		Annotations:             in.Annotations,
 		Description:             in.Spec.Description,
 		Target:                  target / 100,
@@ -658,5 +648,22 @@ func (in *ServiceLevelObjective) Internal() (slo.Objective, error) {
 			LatencyNative: latencyNative,
 			BoolGauge:     boolGauge,
 		},
-	}, nil
+	}
+
+	labelsList := []labels.Label{{Name: model.MetricNameLabel, Value: in.GetName()}}
+
+	if in.GetNamespace() != "" {
+		labelsList = append(labelsList, labels.Label{
+			Name: "namespace", Value: in.GetNamespace(),
+		})
+	}
+
+	for name, value := range in.GetLabels() {
+		if _, ok := objective.PropagatedLabelName(name); ok {
+			labelsList = append(labelsList, labels.Label{Name: name, Value: value})
+		}
+	}
+
+	objective.Labels = labels.New(labelsList...)
+	return objective, nil
 }

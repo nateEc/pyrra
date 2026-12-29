@@ -52,6 +52,29 @@ var (
 	}
 )
 
+func TestCustomPropagationPrefix(t *testing.T) {
+	obj := httpSLO.DeepCopy()
+	obj.Labels["companyname/owner"] = "platform"
+	obj.Annotations["companyname/runbook"] = "https://example.com/runbook"
+	rule, err := makePrometheusRule(*obj, false, slo.GenerationOptions{PropagationLabelsPrefix: "companyname/"})
+	require.NoError(t, err)
+	require.NotEmpty(t, rule.Spec.Groups)
+	foundAlert := false
+	for _, group := range rule.Spec.Groups {
+		require.NotEmpty(t, group.Rules)
+		for _, r := range group.Rules {
+			require.Equal(t, "platform", r.Labels["owner"])
+			require.NotContains(t, r.Labels, "team")
+			if r.Alert != "" {
+				foundAlert = true
+				require.Equal(t, "https://example.com/runbook", r.Annotations["runbook"])
+				require.NotContains(t, r.Annotations, "description")
+			}
+		}
+	}
+	require.True(t, foundAlert)
+}
+
 func Test_makePrometheusRule(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -191,7 +214,7 @@ func Test_makePrometheusRule(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			prometheusRule, err := makePrometheusRule(tt.objective, false, false, "")
+			prometheusRule, err := makePrometheusRule(tt.objective, false, slo.GenerationOptions{})
 			require.NoError(t, err)
 			require.Equal(t, tt.rules, prometheusRule)
 		})
@@ -206,7 +229,7 @@ func Test_makeSplitPrometheusRules(t *testing.T) {
 		LongRulesLabels:  map[string]string{"prometheus": "thanos-k8s"},
 	}
 
-	shortRule, longRule, err := makeSplitPrometheusRules(*perfSLO, false, false, "")
+	shortRule, longRule, err := makeSplitPrometheusRules(*perfSLO, false, slo.GenerationOptions{})
 	require.NoError(t, err)
 
 	expectedShortRule := &monitoringv1.PrometheusRule{
@@ -390,7 +413,7 @@ func Test_makeSplitPrometheusRulesWithoutRuleOutput(t *testing.T) {
 	perfSLO.Spec.PerformanceOverAccuracy = true
 	// No RuleOutput set — both should inherit SLO labels
 
-	shortRule, longRule, err := makeSplitPrometheusRules(*perfSLO, false, false, "")
+	shortRule, longRule, err := makeSplitPrometheusRules(*perfSLO, false, slo.GenerationOptions{})
 	require.NoError(t, err)
 
 	// Both should have the SLO's labels
@@ -587,7 +610,7 @@ func Test_makeConfigMap(t *testing.T) {
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			configMap, err := makeConfigMap(tc.configMapName, tc.objective, false, false, "")
+			configMap, err := makeConfigMap(tc.configMapName, tc.objective, false, slo.GenerationOptions{})
 
 			if tc.err != nil {
 				require.Error(t, err)

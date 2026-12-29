@@ -62,7 +62,8 @@ var (
 var CLI struct {
 	Version kong.VersionFlag `help:"Print version information and quit."`
 	LoggerConfig
-	API struct {
+	PropagationLabelsPrefix string `default:"${propagationLabelsPrefix}" help:"Prefix to strip from SLO labels and annotations when propagating them to rules."`
+	API                     struct {
 		PrometheusURL               *url.URL          `default:"http://localhost:9090" help:"The URL to the Prometheus to query."`
 		PrometheusExternalURL       *url.URL          `help:"The URL for the UI to redirect users to when opening Prometheus. If empty the same as prometheus.url"`
 		GrafanaExternalURL          *url.URL          `help:"The URL for the UI to redirect users to Grafana Explore page"`
@@ -121,7 +122,7 @@ var CLI struct {
 
 func main() {
 	ctx := kong.Parse(&CLI,
-		kong.Vars{"version": version + " (" + commit + ")"},
+		kong.Vars{"version": version + " (" + commit + ")", "propagationLabelsPrefix": slo.PropagationLabelsPrefix},
 	)
 
 	logger := configureLogger(CLI.LoggerConfig)
@@ -241,6 +242,16 @@ func main() {
 		}
 	}
 
+	generationOptions := func(migrate bool, externalURL *url.URL) slo.GenerationOptions {
+		opts := slo.GenerationOptions{
+			EnablePrometheus3Migration: migrate,
+			PropagationLabelsPrefix:    CLI.PropagationLabelsPrefix,
+		}
+		if externalURL != nil {
+			opts.ExternalURL = externalURL.String()
+		}
+		return opts
+	}
 	var code int
 	switch ctx.Command() {
 	case "api":
@@ -256,7 +267,7 @@ func main() {
 			CLI.API.UIRoutePrefix,
 			CLI.API.TLSCertFile,
 			CLI.API.TLSPrivateKeyFile,
-			CLI.API.EnablePrometheus3Migration,
+			generationOptions(CLI.API.EnablePrometheus3Migration, nil),
 		)
 	case "filesystem":
 		code = cmdFilesystem(
@@ -266,8 +277,7 @@ func main() {
 			CLI.Filesystem.ConfigFiles,
 			CLI.Filesystem.PrometheusFolder,
 			CLI.Filesystem.GenericRules,
-			CLI.Filesystem.EnablePrometheus3Migration,
-			CLI.Filesystem.ExternalURL,
+			generationOptions(CLI.Filesystem.EnablePrometheus3Migration, CLI.Filesystem.ExternalURL),
 			CLI.Filesystem.ReloadURL,
 		)
 	case "kubernetes":
@@ -281,8 +291,7 @@ func main() {
 			CLI.Kubernetes.TLSPrivateKeyFile,
 			mimirClient,
 			CLI.Kubernetes.MimirWriteAlertingRules,
-			CLI.Kubernetes.EnablePrometheus3Migration,
-			CLI.Kubernetes.ExternalURL,
+			generationOptions(CLI.Kubernetes.EnablePrometheus3Migration, CLI.Kubernetes.ExternalURL),
 			CLI.Kubernetes.EnableLeaderElection,
 			CLI.Kubernetes.LeaderElectionNamespace,
 			CLI.Kubernetes.Namespaces,
@@ -294,8 +303,7 @@ func main() {
 			CLI.Generate.PrometheusFolder,
 			CLI.Generate.GenericRules,
 			CLI.Generate.OperatorRule,
-			CLI.Generate.EnablePrometheus3Migration,
-			CLI.Generate.ExternalURL,
+			generationOptions(CLI.Generate.EnablePrometheus3Migration, CLI.Generate.ExternalURL),
 		)
 	}
 	os.Exit(code)
@@ -309,7 +317,7 @@ func cmdAPI(
 	externalGrafanaOrgID, externalGrafanaDatasourceID string,
 	routePrefix, uiRoutePrefix string,
 	tlsCertFile, tlsPrivateKeyFile string,
-	enablePrometheus3Migration bool,
+	opts slo.GenerationOptions,
 ) int {
 	build, err := fs.Sub(ui, "ui/build")
 	if err != nil {
@@ -396,7 +404,7 @@ func cmdAPI(
 				), prometheusInterceptor.ClientInterceptor(),
 				)),
 			),
-			opts: slo.GenerationOptions{EnablePrometheus3Migration: enablePrometheus3Migration},
+			opts: opts,
 		}
 
 		// v2 applies interceptors per server, not per handler. The Prometheus proxy
@@ -969,7 +977,7 @@ func (s *objectiveServer) List(ctx context.Context, req *objectivesv1alpha1.List
 // parsing a stored objective goes through, so a preview behaves like the real
 // thing. An empty grouping leaves the objective grouped by its own grouping
 // labels; a non-empty one scopes it to that single label set.
-func objectiveFromConfig(ctx context.Context, config, grouping string) (slo.Objective, error) {
+func objectiveFromConfig(ctx context.Context, config, grouping, labelPrefix string) (slo.Objective, error) {
 	var cfg v1alpha1.ServiceLevelObjective
 	if err := yaml.UnmarshalStrict([]byte(config), &cfg); err != nil {
 		return slo.Objective{}, connect.Errorf(connect.CodeInvalidArgument, "failed to unmarshal config: %v", err).WithCause(err)
@@ -979,7 +987,7 @@ func objectiveFromConfig(ctx context.Context, config, grouping string) (slo.Obje
 		return slo.Objective{}, connect.Errorf(connect.CodeInvalidArgument, "failed to validate config: %v", err).WithCause(err)
 	}
 
-	objective, err := cfg.Internal()
+	objective, err := cfg.InternalWithLabelPrefix(labelPrefix)
 	if err != nil {
 		return slo.Objective{}, connect.Errorf(connect.CodeInvalidArgument, "failed to build objective: %v", err).WithCause(err)
 	}
@@ -1021,7 +1029,7 @@ func mergeGroupingMatchers(objective *slo.Objective, matchers []*labels.Matcher)
 // like List does, so the UI can render the detail page as if the SLO already
 // existed.
 func (s *objectiveServer) Preview(ctx context.Context, req *objectivesv1alpha1.PreviewRequest) (*objectivesv1alpha1.PreviewResponse, error) {
-	objective, err := objectiveFromConfig(ctx, req.Config, req.Grouping)
+	objective, err := objectiveFromConfig(ctx, req.Config, req.Grouping, s.opts.PropagationLabelsPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -1813,7 +1821,7 @@ func (s *objectiveServer) GraphDuration(ctx context.Context, req *objectivesv1al
 // duration queries are raw histogram_quantile over the underlying histogram
 // either way, so no recording rules need to have been generated.
 func (s *objectiveServer) PreviewGraphDuration(ctx context.Context, req *objectivesv1alpha1.PreviewGraphDurationRequest) (*objectivesv1alpha1.PreviewGraphDurationResponse, error) {
-	objective, err := objectiveFromConfig(ctx, req.Config, req.Grouping)
+	objective, err := objectiveFromConfig(ctx, req.Config, req.Grouping, s.opts.PropagationLabelsPrefix)
 	if err != nil {
 		return nil, err
 	}

@@ -14,27 +14,23 @@ limitations under the License.
 package main
 
 import (
-	"net/url"
 	"path/filepath"
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+
+	"github.com/pyrra-dev/pyrra/slo"
 )
 
-func cmdGenerate(logger log.Logger, configFiles, prometheusFolder string, genericRules, operatorRule, enablePrometheus3Migration bool, externalURL *url.URL) int {
+func cmdGenerate(logger log.Logger, configFiles, prometheusFolder string, genericRules, operatorRule bool, opts slo.GenerationOptions) int {
 	filenames, err := filepath.Glob(configFiles)
 	if err != nil {
 		level.Error(logger).Log("msg", "getting file names", "err", err)
 		return 1
 	}
 
-	externalURLStr := ""
-	if externalURL != nil {
-		externalURLStr = externalURL.String()
-	}
-
 	for _, file := range filenames {
-		err := writeRuleFile(logger, file, prometheusFolder, genericRules, operatorRule, enablePrometheus3Migration, externalURLStr)
+		err := writeRuleFile(logger, file, prometheusFolder, genericRules, operatorRule, opts)
 		if err != nil {
 			level.Error(logger).Log("msg", "generating rule files", "err", err)
 			return 1

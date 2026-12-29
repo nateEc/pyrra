@@ -438,6 +438,60 @@ func TestAlertsMatchingObjectives(t *testing.T) {
 	}
 }
 
+func TestPropagationPrefixAcrossBackends(t *testing.T) {
+	config := `apiVersion: pyrra.dev/v1alpha1
+kind: ServiceLevelObjective
+metadata:
+  name: requests
+  namespace: production
+  labels:
+    companyname/owner: platform
+    pyrra.dev/owner: original
+    companyname2/owner: other
+    nowner: short
+    _owner: underscore
+    unrelated: ignored
+spec:
+  target: "99"
+  window: 7d
+  indicator:
+    ratio:
+      errors:
+        metric: requests_total{code="500"}
+      total:
+        metric: requests_total
+`
+	file := filepath.Join(t.TempDir(), "slo.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(config), 0o600))
+	for _, tc := range []struct{ prefix, owner string }{
+		{"companyname/", "platform"},
+		{"", "original"},
+		{"n", "short"},
+		{"_", "underscore"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			_, objective, err := objectiveFromFile(file, tc.prefix)
+			require.NoError(t, err)
+			store := &Objectives{objectives: map[string]slo.Objective{}}
+			store.Set(objective)
+			backend := FilesystemObjectiveServer{objectives: store}
+			resp, err := backend.List(t.Context(), &objectivesv1alpha1.ListRequest{
+				Expr: `{owner="` + tc.owner + `"}`,
+			})
+			require.NoError(t, err)
+			require.Len(t, resp.Objectives, 1)
+			want := map[string]string{"__name__": "requests", "namespace": "production", "owner": tc.owner}
+			require.Equal(t, want, resp.Objectives[0].Labels)
+			require.Contains(t, resp.Objectives[0].Config, "companyname/owner: platform")
+
+			api := &objectiveServer{opts: slo.GenerationOptions{PropagationLabelsPrefix: tc.prefix}}
+			preview, err := api.Preview(t.Context(), &objectivesv1alpha1.PreviewRequest{Config: config})
+			require.NoError(t, err)
+			require.Equal(t, want, preview.Objective.Labels)
+		})
+	}
+}
+
 func TestObjectiveServerPreview(t *testing.T) {
 	config := `apiVersion: pyrra.dev/v1alpha1
 kind: ServiceLevelObjective
@@ -530,7 +584,7 @@ func TestRulesFromSLO(t *testing.T) {
 			require.NoError(t, os.WriteFile(config, sloYAML, 0o600))
 			output := filepath.Join(dir, "rules")
 			require.NoError(t, os.Mkdir(output, 0o700))
-			require.NoError(t, writeRuleFile(log.NewNopLogger(), config, output, false, false, true, ""))
+			require.NoError(t, writeRuleFile(log.NewNopLogger(), config, output, false, false, slo.GenerationOptions{EnablePrometheus3Migration: true}))
 			rules, err := os.ReadFile(filepath.Join(output, "slo.yaml"))
 			require.NoError(t, err)
 			_, errs := rulefmt.Parse(rules, false, model.UTF8Validation,
@@ -750,7 +804,7 @@ spec:
 		indicator: func(o slo.Objective) []*labels.Matcher { return o.Indicator.BoolGauge.LabelMatchers },
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			objective, err := objectiveFromConfig(context.Background(), tc.config, "")
+			objective, err := objectiveFromConfig(context.Background(), tc.config, "", "")
 			require.NoError(t, err)
 
 			mergeGroupingMatchers(&objective, matchers)

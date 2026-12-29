@@ -9,6 +9,9 @@ import (
 
 // GenerationOptions contains configuration for rule generation.
 type GenerationOptions struct {
+	// PropagationLabelsPrefix selects metadata propagated to rule labels and annotations.
+	// An empty prefix uses the default PropagationLabelsPrefix.
+	PropagationLabelsPrefix string
 	// EnablePrometheus3Migration enables generation of rules compatible with both
 	// Prometheus 2 and 3. This transforms le label matchers from exact matches
 	// (e.g., le="1") to regex matches (e.g., le=~"1(\.0)?") to handle the

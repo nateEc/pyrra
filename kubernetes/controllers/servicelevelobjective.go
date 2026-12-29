@@ -52,6 +52,15 @@ type ServiceLevelObjectiveReconciler struct {
 	GenericRules               bool
 	EnablePrometheus3Migration bool
 	PyrraExternalURL           string
+	PropagationLabelsPrefix    string
+}
+
+func (r *ServiceLevelObjectiveReconciler) generationOptions() slo.GenerationOptions {
+	return slo.GenerationOptions{
+		EnablePrometheus3Migration: r.EnablePrometheus3Migration,
+		ExternalURL:                r.PyrraExternalURL,
+		PropagationLabelsPrefix:    r.PropagationLabelsPrefix,
+	}
 }
 
 // +kubebuilder:rbac:groups=pyrra.dev,resources=servicelevelobjectives,verbs=get;list;watch;create;update;patch;delete
@@ -119,7 +128,7 @@ func (r *ServiceLevelObjectiveReconciler) reconcilePrometheusRule(ctx context.Co
 		req.Name+"-increase", // legacy name from before the -short/-long split
 	)
 
-	newRule, err := makePrometheusRule(kubeObjective, r.GenericRules, r.EnablePrometheus3Migration, r.PyrraExternalURL)
+	newRule, err := makePrometheusRule(kubeObjective, r.GenericRules, r.generationOptions())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -137,7 +146,7 @@ func (r *ServiceLevelObjectiveReconciler) reconcilePrometheusRule(ctx context.Co
 }
 
 func (r *ServiceLevelObjectiveReconciler) reconcileSplitPrometheusRules(ctx context.Context, logger kitlog.Logger, req ctrl.Request, kubeObjective pyrrav1alpha1.ServiceLevelObjective) (ctrl.Result, error) {
-	shortRule, longRule, err := makeSplitPrometheusRules(kubeObjective, r.GenericRules, r.EnablePrometheus3Migration, r.PyrraExternalURL)
+	shortRule, longRule, err := makeSplitPrometheusRules(kubeObjective, r.GenericRules, r.generationOptions())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -200,7 +209,7 @@ func (r *ServiceLevelObjectiveReconciler) cleanupStalePrometheusRules(ctx contex
 }
 
 func (r *ServiceLevelObjectiveReconciler) reconcileMimirRuleGroup(ctx context.Context, logger kitlog.Logger, kubeObjective pyrrav1alpha1.ServiceLevelObjective) (ctrl.Result, error) {
-	newRuleGroup, err := makeMimirRuleGroup(kubeObjective, r.GenericRules, r.MimirWriteAlertingRules, r.EnablePrometheus3Migration, r.PyrraExternalURL)
+	newRuleGroup, err := makeMimirRuleGroup(kubeObjective, r.GenericRules, r.MimirWriteAlertingRules, r.generationOptions())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -232,7 +241,7 @@ func (r *ServiceLevelObjectiveReconciler) reconcileConfigMap(
 ) (ctrl.Result, error) {
 	name := fmt.Sprintf("pyrra-recording-rule-%s", kubeObjective.GetName())
 
-	newConfigMap, err := makeConfigMap(name, kubeObjective, r.GenericRules, r.EnablePrometheus3Migration, r.PyrraExternalURL)
+	newConfigMap, err := makeConfigMap(name, kubeObjective, r.GenericRules, r.generationOptions())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -281,15 +290,10 @@ func (r *ServiceLevelObjectiveReconciler) SetupWebhookWithManager(mgr ctrl.Manag
 		Complete()
 }
 
-func makeConfigMap(name string, kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules, enablePrometheus3Migration bool, externalURL string) (*corev1.ConfigMap, error) {
-	objective, err := kubeObjective.Internal()
+func makeConfigMap(name string, kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules bool, opts slo.GenerationOptions) (*corev1.ConfigMap, error) {
+	objective, err := kubeObjective.InternalWithLabelPrefix(opts.PropagationLabelsPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get objective: %w", err)
-	}
-
-	opts := slo.GenerationOptions{
-		EnablePrometheus3Migration: enablePrometheus3Migration,
-		ExternalURL:                externalURL,
 	}
 
 	increases, err := objective.IncreaseRules(opts)
@@ -355,15 +359,10 @@ func makeConfigMap(name string, kubeObjective pyrrav1alpha1.ServiceLevelObjectiv
 	}, nil
 }
 
-func makeMimirRuleGroup(kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules, writeAlertingRules, enablePrometheus3Migration bool, externalURL string) (*rulefmt.RuleGroup, error) {
-	objective, err := kubeObjective.Internal()
+func makeMimirRuleGroup(kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules, writeAlertingRules bool, opts slo.GenerationOptions) (*rulefmt.RuleGroup, error) {
+	objective, err := kubeObjective.InternalWithLabelPrefix(opts.PropagationLabelsPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get objective: %w", err)
-	}
-
-	opts := slo.GenerationOptions{
-		EnablePrometheus3Migration: enablePrometheus3Migration,
-		ExternalURL:                externalURL,
 	}
 
 	increases, err := objective.IncreaseRules(opts)
@@ -446,15 +445,10 @@ func prometheusRulesToMimirRules(promRules []monitoringv1.Rule, writeAlertingRul
 	return rules
 }
 
-func makePrometheusRule(kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules, enablePrometheus3Migration bool, externalURL string) (*monitoringv1.PrometheusRule, error) {
-	objective, err := kubeObjective.Internal()
+func makePrometheusRule(kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules bool, opts slo.GenerationOptions) (*monitoringv1.PrometheusRule, error) {
+	objective, err := kubeObjective.InternalWithLabelPrefix(opts.PropagationLabelsPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get objective: %w", err)
-	}
-
-	opts := slo.GenerationOptions{
-		EnablePrometheus3Migration: enablePrometheus3Migration,
-		ExternalURL:                externalURL,
 	}
 
 	increases, err := objective.IncreaseRules(opts)
@@ -489,15 +483,10 @@ func makePrometheusRule(kubeObjective pyrrav1alpha1.ServiceLevelObjective, gener
 	return newPrometheusRule(kubeObjective, kubeObjective.GetLabels(), rule), nil
 }
 
-func makeSplitPrometheusRules(kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules, enablePrometheus3Migration bool, externalURL string) (*monitoringv1.PrometheusRule, *monitoringv1.PrometheusRule, error) {
-	objective, err := kubeObjective.Internal()
+func makeSplitPrometheusRules(kubeObjective pyrrav1alpha1.ServiceLevelObjective, genericRules bool, opts slo.GenerationOptions) (*monitoringv1.PrometheusRule, *monitoringv1.PrometheusRule, error) {
+	objective, err := kubeObjective.InternalWithLabelPrefix(opts.PropagationLabelsPrefix)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get objective: %w", err)
-	}
-
-	opts := slo.GenerationOptions{
-		EnablePrometheus3Migration: enablePrometheus3Migration,
-		ExternalURL:                externalURL,
 	}
 
 	shortGroup, longIncreaseGroup, err := objective.SplitIncreaseRules(opts)
